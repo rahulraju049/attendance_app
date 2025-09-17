@@ -611,7 +611,7 @@ class AttendanceScreen extends StatefulWidget {
 
 class _AttendanceScreenState extends State<AttendanceScreen> {
   DateTime selectedDate = DateTime.now();
-  Map<String, List<bool>> attendance = {}; // Map of student -> list of hours (0-6)
+  Map<String, List<bool?>> attendance = {}; // Map of student -> list of hours (0-6)
   List<String> students = [];
   int selectedHour = 0;
 
@@ -634,9 +634,9 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
 
       if (attendanceData != null) {
         List<bool> hours = attendanceData.split(',').map((e) => e == '1').toList();
-        attendance[st] = hours;
+        attendance[st] = hours.cast<bool?>();
       } else {
-        attendance[st] = List.filled(7, true); // Default all hours present
+        attendance[st] = List.filled(7, null); // Null means not marked
       }
     }
 
@@ -647,16 +647,20 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     SharedPreferences prefs = await SharedPreferences.getInstance();
     final String dateKey = DateFormat('yyyy-MM-dd').format(selectedDate);
 
-    for (var entry in attendance.entries) {
-      String hoursData = entry.value.map((present) => present ? '1' : '0').join(',');
-      await prefs.setString(
-        'attendance_${widget.className}_${dateKey}_${entry.key}',
-        hoursData,
-      );
+    // Update the attendance for the specific hour
+    for (var student in students) {
+      bool? isPresent = attendance[student]![selectedHour];
+      String key = 'attendance_${widget.className}_${dateKey}_${student}_${selectedHour}';
+
+      if (isPresent != null) {
+        await prefs.setString(key, isPresent ? '1' : '0');
+      } else {
+        await prefs.remove(key); // Remove if unmarked
+      }
     }
 
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Attendance saved for $dateKey')),
+      SnackBar(content: Text('Attendance saved for Hour ${selectedHour + 1}')),
     );
   }
 
@@ -760,7 +764,7 @@ class PreviewScreen extends StatefulWidget {
 class _PreviewScreenState extends State<PreviewScreen> {
   DateTime fromDate = DateTime.now();
   DateTime toDate = DateTime.now();
-  Map<String, Map<String, List<bool>>> attendanceData = {};
+  Map<String, Map<int, List<String>>> attendancePreview = {};
 
   Future<void> _pickFromDate() async {
     DateTime? picked = await showDatePicker(
@@ -801,31 +805,40 @@ class _PreviewScreenState extends State<PreviewScreen> {
     }
 
     SharedPreferences prefs = await SharedPreferences.getInstance();
-    Map<String, Map<String, List<bool>>> tempAttendance = {};
+    Map<String, Map<int, List<String>>> tempAttendance = {};
     DateTime current = fromDate;
 
     while (!current.isAfter(toDate)) {
       final String dateKey = DateFormat('yyyy-MM-dd').format(current);
-      Map<String, List<bool>> studentsAttendanceForDate = {};
-      bool hasSavedData = false;
+      Map<int, List<String>> dateData = {};
 
-      for (var st in widget.students) {
-        String? attendanceDataString = prefs.getString('attendance_${widget.className}_${dateKey}_$st');
-        if (attendanceDataString != null) {
-          hasSavedData = true;
-          List<bool> hours = attendanceDataString.split(',').map((e) => e == '1').toList();
-          studentsAttendanceForDate[st] = hours;
+      for (int hour = 0; hour < 7; hour++) {
+        List<String> absentees = [];
+        bool hasSavedDataForThisHour = false;
+
+        for (var student in widget.students) {
+          String? status = prefs.getString('attendance_${widget.className}_${dateKey}_${student}_${hour}');
+          if (status != null) {
+            hasSavedDataForThisHour = true;
+            if (status == '0') {
+              absentees.add(student);
+            }
+          }
+        }
+
+        if (hasSavedDataForThisHour) {
+          dateData[hour] = absentees;
         }
       }
 
-      if (hasSavedData) {
-        tempAttendance[dateKey] = studentsAttendanceForDate;
+      if (dateData.isNotEmpty) {
+        tempAttendance[dateKey] = dateData;
       }
       current = current.add(Duration(days: 1));
     }
 
     setState(() {
-      attendanceData = tempAttendance;
+      attendancePreview = tempAttendance;
     });
   }
 
@@ -868,7 +881,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
             child: Text('Load Preview'),
           ),
           Expanded(
-            child: attendanceData.isEmpty
+            child: attendancePreview.isEmpty
                 ? Center(
               child: Text(
                 'No attendance data to display.\nSelect a date range and tap "Load Preview".',
@@ -877,37 +890,20 @@ class _PreviewScreenState extends State<PreviewScreen> {
               ),
             )
                 : ListView(
-              children: attendanceData.entries.map((dateEntry) {
-                Map<String, List<String>> absentStudents = {};
+              children: attendancePreview.entries.map((dateEntry) {
+                String date = dateEntry.key;
+                Map<int, List<String>> hoursData = dateEntry.value;
 
-                // Filter for absentees and their absent hours
-                dateEntry.value.forEach((student, hours) {
-                  List<String> absentHours = [];
-                  for (int i = 0; i < hours.length; i++) {
-                    if (!hours[i]) {
-                      absentHours.add('Hour ${i + 1}');
-                    }
-                  }
-                  if (absentHours.isNotEmpty) {
-                    absentStudents[student] = absentHours;
-                  }
-                });
+                List<Widget> hourTiles = hoursData.entries.map((hourEntry) {
+                  int hour = hourEntry.key;
+                  List<String> absentees = hourEntry.value;
 
-                bool hasAbsentees = absentStudents.isNotEmpty;
-
-                return Card(
-                  margin: EdgeInsets.all(8),
-                  color: hasAbsentees ? Colors.red[100] : Colors.green[100],
-                  child: ExpansionTile(
-                    title: Text(dateEntry.key, style: TextStyle(fontWeight: FontWeight.bold)),
-                    children: hasAbsentees
-                        ? absentStudents.entries.map((studentEntry) {
-                      String student = studentEntry.key;
-                      List<String> hours = studentEntry.value;
-
+                  return ExpansionTile(
+                    title: Text('Hour ${hour + 1}', style: TextStyle(fontWeight: FontWeight.bold)),
+                    children: absentees.isNotEmpty
+                        ? absentees.map((student) {
                       return ListTile(
                         title: Text(student),
-                        subtitle: Text('Absent: ${hours.join(', ')}'),
                       );
                     }).toList()
                         : [
@@ -915,6 +911,14 @@ class _PreviewScreenState extends State<PreviewScreen> {
                         title: Text('All students were present.'),
                       ),
                     ],
+                  );
+                }).toList();
+
+                return Card(
+                  margin: EdgeInsets.all(8),
+                  child: ExpansionTile(
+                    title: Text(date, style: TextStyle(fontWeight: FontWeight.bold)),
+                    children: hourTiles,
                   ),
                 );
               }).toList(),
@@ -1005,14 +1009,19 @@ class _ExportScreenState extends State<ExportScreen> {
 
         while (!current.isAfter(toDate)) {
           String dateKey = DateFormat('yyyy-MM-dd').format(current);
-          String? attendanceData = prefs.getString('attendance_${widget.className}_${dateKey}_$student');
-
           String status = 'Present';
-          if (attendanceData != null) {
-            List<bool> hours = attendanceData.split(',').map((e) => e == '1').toList();
-            if (hours.contains(false)) {
-              status = 'Absent';
+
+          // Check if there is at least one "Absent" status for this student on this day
+          bool hasAbsent = false;
+          for (int hour = 0; hour < 7; hour++) {
+            String? attendanceData = prefs.getString('attendance_${widget.className}_${dateKey}_${student}_${hour}');
+            if (attendanceData == '0') {
+              hasAbsent = true;
+              break;
             }
+          }
+          if (hasAbsent) {
+            status = 'Absent';
           }
 
           sheet.cell(CellIndex.indexByString('${String.fromCharCode(65 + column)}${i + 2}')).value = status;
